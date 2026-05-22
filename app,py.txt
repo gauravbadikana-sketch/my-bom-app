@@ -1,0 +1,85 @@
+import streamlit as st
+import pandas as pd
+import io
+
+st.set_page_config(page_title="BOM Master Suite", layout="wide")
+
+st.title("🛠️ Pro BOM Data Suite")
+
+# --- DATA PROCESSING LOGIC ---
+def check_data_integrity(series):
+    unique_vals = series.dropna().unique()
+    if len(unique_vals) == 0:
+        return ""
+    elif len(unique_vals) == 1:
+        return unique_vals[0]
+    else:
+        # Generate the mismatch string
+        vals_str = ", ".join([str(v) for v in unique_vals])
+        return f"⚠️ MISMATCH: [{vals_str}]"
+
+def highlight_errors(val):
+    if isinstance(val, str) and "⚠️ MISMATCH" in val:
+        return 'background-color: #ffcccc; color: #990000; font-weight: bold'
+    return ''
+
+# --- UI TABS ---
+tab1, tab2 = st.tabs(["📦 Group & Consolidate (Unique Rows)", "🔍 Compare 2 Files"])
+
+with tab1:
+    st.header("Bulk Consolidator")
+    st.info("Uses the 1st column to merge files. Differences are marked in RED.")
+    
+    bulk_files = st.file_uploader("Upload all BOM source files", type=["xlsx"], accept_multiple_files=True)
+    
+    if bulk_files:
+        all_dfs = [pd.read_excel(f) for f in bulk_files]
+        master_df = pd.concat(all_dfs, ignore_index=True)
+        
+        # ID is always the first column
+        id_col = master_df.columns[0]
+        
+        # Consolidate: Group by 1st column, check others for mismatches
+        consolidated = master_df.groupby(id_col, as_index=False).agg(check_data_integrity)
+        
+        # Apply red highlighting and display
+        st.dataframe(consolidated.style.applymap(highlight_errors), use_container_width=True)
+        
+        # Excel Export
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            consolidated.to_excel(writer, index=False, sheet_name='Master_BOM')
+        
+        st.download_button(
+            label="📥 Download Consolidated Excel",
+            data=output.getvalue(),
+            file_name="Consolidated_BOM.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        )
+
+with tab2:
+    st.header("Direct Error Checker")
+    c1, c2 = st.columns(2)
+    f1 = c1.file_uploader("Main BOM", type=["xlsx"], key="m1")
+    f2 = c2.file_uploader("Comparison BOM", type=["xlsx"], key="m2")
+
+    if f1 and f2:
+        df1 = pd.read_excel(f1).set_index(pd.read_excel(f1).columns[0])
+        df2 = pd.read_excel(f2).set_index(pd.read_excel(f2).columns[0])
+        
+        common = df1.index.intersection(df2.index)
+        diffs = []
+        for col in df1.columns:
+            if col in df2.columns:
+                mask = df1.loc[common, col] != df2.loc[common, col]
+                if mask.any():
+                    diffs.append(pd.DataFrame({
+                        "ID": common[mask], "Column": col,
+                        "Main": df1.loc[common[mask], col], "New": df2.loc[common[mask], col]
+                    }))
+        
+        if diffs:
+            st.error("Mismatches Detected:")
+            st.dataframe(pd.concat(diffs), use_container_width=True)
+        else:
+            st.success("Files match perfectly!")
